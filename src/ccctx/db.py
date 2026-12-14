@@ -47,6 +47,23 @@ MIGRATIONS = [
     ALTER TABLE symbols ADD COLUMN search_text TEXT;
     ALTER TABLE symbols ADD COLUMN embedding BLOB;  -- 384 x float32, unit length
     """,
+    # 3: keyword index over symbols (external content: text is read from symbols, not copied)
+    """
+    CREATE VIRTUAL TABLE symbols_fts USING fts5(name, search_text, content='symbols', content_rowid='id');
+    CREATE TRIGGER symbols_fts_ai AFTER INSERT ON symbols BEGIN
+        INSERT INTO symbols_fts(rowid, name, search_text) VALUES (new.id, new.name, new.search_text);
+    END;
+    CREATE TRIGGER symbols_fts_ad AFTER DELETE ON symbols BEGIN
+        INSERT INTO symbols_fts(symbols_fts, rowid, name, search_text)
+        VALUES ('delete', old.id, old.name, old.search_text);
+    END;
+    CREATE TRIGGER symbols_fts_au AFTER UPDATE ON symbols BEGIN
+        INSERT INTO symbols_fts(symbols_fts, rowid, name, search_text)
+        VALUES ('delete', old.id, old.name, old.search_text);
+        INSERT INTO symbols_fts(rowid, name, search_text) VALUES (new.id, new.name, new.search_text);
+    END;
+    INSERT INTO symbols_fts(symbols_fts) VALUES ('rebuild');
+    """,
 ]
 
 

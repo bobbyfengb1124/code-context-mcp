@@ -53,9 +53,9 @@ def search(
     query: str,
     repo: list[str] = typer.Option(None, "--repo", help="Limit to these repositories (repeatable)."),
     limit: int = typer.Option(10, "--limit"),
-    mode: str = typer.Option("vector", "--mode", help="vector"),
+    mode: str = typer.Option("hybrid", "--mode", help="vector | text | hybrid"),
 ):
-    """Search indexed code by meaning."""
+    """Search indexed code by meaning (vector), keywords (text), or both fused (hybrid)."""
     from . import search as search_mod
 
     if mode not in search_mod.MODES:
@@ -63,7 +63,7 @@ def search(
         raise typer.Exit(1)
     hits = search_mod.search(db.connect(), query, repo or None, limit, mode)
     if not hits:
-        typer.echo("No results above the similarity floor.")
+        typer.echo("No results.")
         return
     print_table(
         ["SCORE", "REPO", "PATH", "LINES", "KIND", "NAME"],

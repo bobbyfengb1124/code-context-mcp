@@ -50,6 +50,18 @@ def embeddings(conn: sqlite3.Connection, repos: list[str] | None) -> tuple[list[
     return [r[0] for r in rows], [r[1] for r in rows]
 
 
+def keyword(conn: sqlite3.Connection, match: str, repos: list[str] | None, limit: int) -> list[tuple[int, float]]:
+    """(symbol id, -bm25) for an FTS5 match expression; a name hit weighs 10x a body hit."""
+    where, args = _repo_filter(repos)
+    rows = conn.execute(
+        "SELECT s.id, -bm25(symbols_fts, 10.0, 1.0) AS score"
+        " FROM symbols_fts JOIN symbols s ON s.id = symbols_fts.rowid JOIN repos r ON r.id = s.repo_id"
+        f" WHERE symbols_fts MATCH ?{where} ORDER BY score DESC LIMIT ?",
+        [match, *args, limit],
+    ).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
 def symbols_by_id(conn: sqlite3.Connection, ids: list[int]) -> dict[int, sqlite3.Row]:
     rows = conn.execute(
         f"""SELECT s.id, r.name AS repo, s.path, s.name, s.kind, s.language,
