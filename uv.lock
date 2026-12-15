@@ -50,7 +50,7 @@ requires-dist = [
     { name = "fastembed", specifier = ">=0.9.1" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "tree-sitter", specifier = ">=0.25,<0.26" },
-    { name = "tree-sitter-language-pack", specifier = ">=1.25.0" },
+    { name = "tree-sitter-language-pack", specifier = ">=1.25.0,<2" },
     { name = "typer", specifier = ">=0.15" },
 ]
 

@@ -17,9 +17,21 @@ def clear_repo(conn: sqlite3.Connection, repo_id: int) -> None:
     conn.execute("DELETE FROM files WHERE repo_id = ?", (repo_id,))
 
 
-def insert_file(conn: sqlite3.Connection, repo_id: int, path: str, language: str | None) -> int:
+def file_hashes(conn: sqlite3.Connection, repo_id: int) -> dict[str, str | None]:
+    """path -> content hash of every indexed file of a repo."""
+    return dict(conn.execute("SELECT path, content_hash FROM files WHERE repo_id = ?", (repo_id,)).fetchall())
+
+
+def delete_files(conn: sqlite3.Connection, repo_id: int, paths: list[str]) -> None:
+    """Remove these files of a repo (symbols cascade)."""
+    conn.executemany("DELETE FROM files WHERE repo_id = ? AND path = ?", [(repo_id, p) for p in paths])
+
+
+def insert_file(conn: sqlite3.Connection, repo_id: int, path: str, language: str | None,
+                content_hash: str | None = None) -> int:
     return conn.execute(
-        "INSERT INTO files (repo_id, path, language) VALUES (?, ?, ?)", (repo_id, path, language)
+        "INSERT INTO files (repo_id, path, language, content_hash) VALUES (?, ?, ?, ?)",
+        (repo_id, path, language, content_hash),
     ).lastrowid
 
 
@@ -73,7 +85,8 @@ def symbols_by_id(conn: sqlite3.Connection, ids: list[int]) -> dict[int, sqlite3
     return {r["id"]: r for r in rows}
 
 
-def set_indexed(conn: sqlite3.Connection, repo_id: int, sha: str) -> None:
+def set_indexed(conn: sqlite3.Connection, repo_id: int, sha: str | None) -> None:
+    """sha: the commit the index exactly matches, or None if it includes uncommitted edits."""
     conn.execute(
         "UPDATE repos SET last_sha = ?, indexed_at = datetime('now') WHERE id = ?", (sha, repo_id)
     )

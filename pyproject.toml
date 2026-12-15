@@ -8,7 +8,7 @@ dependencies = [
     "numpy>=2.5.4",
     # 0.26.0 segfaults (access violation in Node.named_children) on Windows; recheck before lifting
     "tree-sitter>=0.25,<0.26",
-    "tree-sitter-language-pack>=1.25.0",
+    "tree-sitter-language-pack>=1.25.0,<2",  # 2.x removed get_parser
     "typer>=0.15",
 ]
 

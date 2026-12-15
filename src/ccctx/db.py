@@ -64,6 +64,10 @@ MIGRATIONS = [
     END;
     INSERT INTO symbols_fts(symbols_fts) VALUES ('rebuild');
     """,
+    # 4: per-file content fingerprint for incremental ingest (NULL rows are re-indexed once)
+    """
+    ALTER TABLE files ADD COLUMN content_hash TEXT;
+    """,
 ]
 
 

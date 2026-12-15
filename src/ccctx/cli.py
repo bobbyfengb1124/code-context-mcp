@@ -31,19 +31,28 @@ def init():
 
 
 @app.command("ingest")
-def ingest_cmd(name: str):
-    """Parse a registered repository into symbols."""
+def ingest_cmd(
+    name: str,
+    force: bool = typer.Option(False, "--force", help="Check every file even if the commit is unchanged."),
+    full: bool = typer.Option(False, "--full", help="Rebuild the repository's index from scratch."),
+):
+    """Index a registered repository; only changed files are re-parsed and re-embedded."""
     from . import ingest
 
     try:
-        s = ingest.ingest(db.connect(), name)
+        s = ingest.ingest(db.connect(), name, force=force, full=full)
     except ingest.IngestError as e:
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1)
+    if s.up_to_date:
+        typer.echo(f"{name} is up to date (use --force to check every file anyway)")
+        return
     reasons = ", ".join(f"{n} {r}" for r, n in s.skipped.most_common() if n)
     width = len(f"{max(s.scanned, s.symbols):,}")
     typer.echo(f"Scanned  {s.scanned:>{width},} files")
     typer.echo(f"Skipped  {sum(s.skipped.values()):>{width},} files" + (f" ({reasons})" if reasons else ""))
+    typer.echo(f"Same     {s.unchanged:>{width},} files (unchanged, kept)")
+    typer.echo(f"Removed  {s.removed:>{width},} files")
     typer.echo(f"Indexed  {s.symbols:>{width},} symbols from {s.files:,} files in {s.seconds:.1f}s")
     typer.echo("         (" + ", ".join(f"{p} {t:.1f}s" for p, t in s.phases.items()) + ")")
 
