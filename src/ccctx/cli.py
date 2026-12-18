@@ -54,6 +54,8 @@ def ingest_cmd(
     typer.echo(f"Same     {s.unchanged:>{width},} files (unchanged, kept)")
     typer.echo(f"Removed  {s.removed:>{width},} files")
     typer.echo(f"Indexed  {s.symbols:>{width},} symbols from {s.files:,} files in {s.seconds:.1f}s")
+    typer.echo(f"Graph    {s.imports:,} imports, {s.calls:,} calls"
+               + (f" ({s.regraphed:,} unchanged files re-read for the graph)" if s.regraphed else ""))
     typer.echo("         (" + ", ".join(f"{p} {t:.1f}s" for p, t in s.phases.items()) + ")")
 
 
@@ -78,6 +80,72 @@ def search(
         ["SCORE", "REPO", "PATH", "LINES", "KIND", "NAME"],
         [[f"{h.score:.3f}", h.repo, h.path, f"{h.start_line}-{h.end_line}", h.kind, h.name] for h in hits],
     )
+
+
+STRICT = typer.Option(False, "--strict", help="Hide name-only links (guesses by name alone).")
+REPO = typer.Option(None, "--repo")
+
+
+def _targets(conn, spec: str, repo: str | None) -> list:
+    """Definitions matching `name`, `Class.method` or `path::name` (exits if there are none)."""
+    from . import store
+
+    path, _, name = spec.rpartition("::")
+    cls, _, short = name.rpartition(".")
+    rows = store.find_symbols(conn, short, cls or None, path or None, repo)
+    if not rows and cls:  # a name that itself contains a dot (e.g. a Bash function)
+        rows = store.find_symbols(conn, name, None, path or None, repo)
+    if not rows:
+        typer.echo(f"error: no definition named '{spec}'", err=True)
+        raise typer.Exit(1)
+    return rows
+
+
+def _graph_report(spec: str, repo: str | None, headers: list[str], rows_for) -> None:
+    """One block per matching definition: a header line, then its rows."""
+    conn = db.connect()
+    for i, t in enumerate(_targets(conn, spec, repo)):
+        typer.echo(("\n" if i else "") + f"{t['repo']}  {t['path']}:{t['start_line']}-{t['end_line']}"
+                   f"  {t['kind']} {t['name']}")
+        rows = rows_for(conn, t)
+        print_table(headers, rows, right={"LINE", "HOPS"}) if rows else typer.echo("(none)")
+
+
+@app.command()
+def callers(name: str, repo: str = REPO, strict: bool = STRICT):
+    """Who calls NAME (name, Class.method or path::name)."""
+    from . import store
+
+    _graph_report(name, repo, ["PATH", "LINE", "CALLER", "HOW"], lambda conn, t: [
+        [r["path"], r["line"], f"{r['name']} ({r['kind']})", r["resolution"]]
+        for r in store.callers(conn, t["id"], strict)])
+
+
+@app.command()
+def calls(
+    name: str, repo: str = REPO, strict: bool = STRICT,
+    all_: bool = typer.Option(False, "--all", help="Also show calls to code outside the repo."),
+):
+    """What NAME calls (name, Class.method or path::name)."""
+    from . import store
+
+    _graph_report(name, repo, ["LINE", "CALLS", "TARGET", "HOW"], lambda conn, t: [
+        [r["line"], (f"{r['qualifier']}." if r["qualifier"] and r["qualifier"] != "new" else "") + r["name"],
+         f"{r['path']}:{r['start_line']} ({r['kind']})" if r["path"] else "(external)", r["resolution"] or ""]
+        for r in store.callees(conn, t["id"], all_, strict)])
+
+
+@app.command()
+def impact(
+    name: str, repo: str = REPO, strict: bool = STRICT,
+    depth: int = typer.Option(3, "--depth", min=1, help="How many call steps to follow."),
+):
+    """Everything that calls NAME directly or through a chain, with the fewest steps (hops)."""
+    from . import store
+
+    _graph_report(name, repo, ["HOPS", "PATH", "LINES", "KIND", "NAME"], lambda conn, t: [
+        [r["hops"], r["path"], f"{r['start_line']}-{r['end_line']}", r["kind"], r["name"]]
+        for r in store.impact(conn, t["id"], depth, strict)])
 
 
 @app.command()

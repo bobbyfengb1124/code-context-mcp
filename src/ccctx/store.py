@@ -28,11 +28,111 @@ def delete_files(conn: sqlite3.Connection, repo_id: int, paths: list[str]) -> No
 
 
 def insert_file(conn: sqlite3.Connection, repo_id: int, path: str, language: str | None,
-                content_hash: str | None = None) -> int:
+                content_hash: str | None = None, graph_version: int = 0) -> int:
     return conn.execute(
-        "INSERT INTO files (repo_id, path, language, content_hash) VALUES (?, ?, ?, ?)",
-        (repo_id, path, language, content_hash),
+        "INSERT INTO files (repo_id, path, language, content_hash, graph_version) VALUES (?, ?, ?, ?, ?)",
+        (repo_id, path, language, content_hash, graph_version),
     ).lastrowid
+
+
+def stale_graph_files(conn: sqlite3.Connection, repo_id: int, version: int) -> dict[str, int]:
+    """path -> file id of files whose refs were extracted by an older graph version (or never)."""
+    return dict(conn.execute(
+        "SELECT path, id FROM files WHERE repo_id = ? AND graph_version < ?", (repo_id, version)
+    ).fetchall())
+
+
+def insert_refs(conn: sqlite3.Connection, file_id: int, refs: list) -> None:
+    """refs: graph.Ref (kind, line, name, qualifier)"""
+    conn.executemany(
+        "INSERT INTO refs (file_id, kind, line, name, qualifier) VALUES (?, ?, ?, ?, ?)",
+        [(file_id, r.kind, r.line, r.name, r.qualifier) for r in refs],
+    )
+
+
+def replace_refs(conn: sqlite3.Connection, file_id: int, refs: list, version: int) -> None:
+    conn.execute("DELETE FROM refs WHERE file_id = ?", (file_id,))
+    insert_refs(conn, file_id, refs)
+    conn.execute("UPDATE files SET graph_version = ? WHERE id = ?", (version, file_id))
+
+
+def graph_inputs(conn: sqlite3.Connection, repo_id: int) -> tuple[list, list, list]:
+    """(files, symbols, refs) of a repo: everything resolution needs, no code text."""
+    files = conn.execute("SELECT id, path, language FROM files WHERE repo_id = ?", (repo_id,)).fetchall()
+    symbols = conn.execute(
+        "SELECT id, file_id, name, kind, start_line, end_line FROM symbols"
+        " WHERE repo_id = ? AND file_id IS NOT NULL", (repo_id,)
+    ).fetchall()
+    refs = conn.execute(
+        "SELECT r.file_id, r.kind, r.line, r.name, r.qualifier FROM refs r"
+        " JOIN files f ON f.id = r.file_id WHERE f.repo_id = ? ORDER BY r.file_id", (repo_id,)
+    ).fetchall()
+    return files, symbols, refs
+
+
+def replace_edges(conn: sqlite3.Connection, repo_id: int, imports: list[tuple], calls: list[tuple]) -> None:
+    """imports: (from_file_id, to_file_id, module, line); calls: (caller_id, callee_id, name,
+    qualifier, line, resolution)"""
+    conn.execute("DELETE FROM calls WHERE caller_id IN (SELECT id FROM symbols WHERE repo_id = ?)", (repo_id,))
+    conn.execute("DELETE FROM imports WHERE from_file_id IN (SELECT id FROM files WHERE repo_id = ?)", (repo_id,))
+    conn.executemany("INSERT INTO imports (from_file_id, to_file_id, module, line) VALUES (?, ?, ?, ?)", imports)
+    conn.executemany(
+        "INSERT INTO calls (caller_id, callee_id, name, qualifier, line, resolution) VALUES (?, ?, ?, ?, ?, ?)",
+        calls,
+    )
+
+
+def find_symbols(conn: sqlite3.Connection, name: str, cls: str | None, path: str | None,
+                 repo: str | None) -> list[sqlite3.Row]:
+    """Definitions named `name`, optionally inside class `cls`, in file `path`, in `repo`."""
+    return conn.execute(
+        """SELECT s.id, r.name AS repo, s.path, s.name, s.kind, s.start_line, s.end_line
+           FROM symbols s JOIN repos r ON r.id = s.repo_id
+           WHERE s.name = :name AND s.kind NOT IN ('window', 'wiki')
+             AND (:repo IS NULL OR r.name = :repo) AND (:path IS NULL OR s.path = :path)
+             AND (:cls IS NULL OR EXISTS (
+                 SELECT 1 FROM symbols c WHERE c.file_id = s.file_id AND c.kind = 'class' AND c.name = :cls
+                   AND c.id != s.id AND c.start_line <= s.start_line AND s.end_line <= c.end_line))
+           ORDER BY r.name, s.path, s.start_line""",
+        {"name": name, "cls": cls, "path": path, "repo": repo},
+    ).fetchall()
+
+
+def callers(conn: sqlite3.Connection, symbol_id: int, strict: bool) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT c.line, c.resolution, s.path, s.name, s.kind
+           FROM calls c JOIN symbols s ON s.id = c.caller_id
+           WHERE c.callee_id = :id AND (NOT :strict OR c.resolution != 'name-only')
+           ORDER BY s.path, c.line""",
+        {"id": symbol_id, "strict": strict},
+    ).fetchall()
+
+
+def callees(conn: sqlite3.Connection, symbol_id: int, external: bool, strict: bool) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT c.line, c.name, c.qualifier, c.resolution, t.path, t.start_line, t.kind
+           FROM calls c LEFT JOIN symbols t ON t.id = c.callee_id
+           WHERE c.caller_id = :id AND (:external OR c.callee_id IS NOT NULL)
+             AND (NOT :strict OR c.resolution IS NOT 'name-only')
+           ORDER BY c.line, t.path""",
+        {"id": symbol_id, "external": external, "strict": strict},
+    ).fetchall()
+
+
+def impact(conn: sqlite3.Connection, symbol_id: int, depth: int, strict: bool) -> list[sqlite3.Row]:
+    """Everything that calls symbol_id directly or transitively, within `depth` hops, with the
+    fewest hops. UNION drops repeated (id, hops) pairs and hops is capped, so cycles terminate."""
+    return conn.execute(
+        """WITH RECURSIVE walk(id, hops) AS (
+               SELECT :id, 0
+               UNION
+               SELECT c.caller_id, w.hops + 1 FROM walk w JOIN calls c ON c.callee_id = w.id
+               WHERE w.hops < :depth AND (NOT :strict OR c.resolution != 'name-only'))
+           SELECT MIN(w.hops) AS hops, s.path, s.name, s.kind, s.start_line, s.end_line
+           FROM walk w JOIN symbols s ON s.id = w.id
+           WHERE w.id != :id GROUP BY w.id ORDER BY hops, s.path, s.start_line""",
+        {"id": symbol_id, "depth": depth, "strict": strict},
+    ).fetchall()
 
 
 def insert_symbols(conn: sqlite3.Connection, rows: list[tuple]) -> None:

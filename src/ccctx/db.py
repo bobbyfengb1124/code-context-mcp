@@ -68,6 +68,39 @@ MIGRATIONS = [
     """
     ALTER TABLE files ADD COLUMN content_hash TEXT;
     """,
+    # 5: code graph. refs = raw calls/imports per file (kept across ingests); imports and calls
+    # = their resolved targets, rebuilt for the whole repo after every ingest.
+    """
+    ALTER TABLE files ADD COLUMN graph_version INTEGER NOT NULL DEFAULT 0;  -- below current: re-extract refs
+    CREATE TABLE refs (
+        file_id   INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        kind      TEXT NOT NULL,     -- call | import | import-sub
+        line      INTEGER NOT NULL,
+        name      TEXT NOT NULL,     -- callee name, or module/path as written
+        qualifier TEXT               -- call receiver (self, mod, obj, new), or the local name an import binds
+    );
+    CREATE INDEX refs_file ON refs(file_id);
+    CREATE TABLE imports (
+        from_file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        to_file_id   INTEGER REFERENCES files(id) ON DELETE CASCADE,  -- NULL: outside the repo
+        module       TEXT NOT NULL,
+        line         INTEGER NOT NULL
+    );
+    CREATE INDEX imports_from ON imports(from_file_id);
+    CREATE INDEX imports_to ON imports(to_file_id);
+    CREATE TABLE calls (
+        caller_id  INTEGER NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
+        callee_id  INTEGER REFERENCES symbols(id) ON DELETE CASCADE,  -- NULL: outside the repo
+        name       TEXT NOT NULL,
+        qualifier  TEXT,
+        line       INTEGER NOT NULL,
+        resolution TEXT              -- local | import | name-only; NULL when callee_id is NULL
+    );
+    CREATE INDEX calls_caller ON calls(caller_id);
+    CREATE INDEX calls_callee ON calls(callee_id);
+    CREATE VIEW defines AS
+        SELECT file_id, id AS symbol_id FROM symbols WHERE kind NOT IN ('window', 'wiki');
+    """,
 ]
 
 
